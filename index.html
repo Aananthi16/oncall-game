@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>On Call: five Linux rescue missions</title>
+<style>
+:root{--bg:#dfe6e9;--ink:#16252e;--term:#102a36;--text:#d5e8e4;--amber:#ffbe4d;--ok:#7ddc9a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:820px;margin:auto;padding:16px}h1{margin:0;font-size:1.8rem}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+button{font:inherit;padding:6px 12px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
+button[aria-current=true]{background:var(--ink);color:var(--bg)}
+#brief{border-left:6px solid var(--amber);padding:4px 12px;margin-bottom:12px}
+#term{background:var(--term);color:var(--text);font:14px/1.45 ui-monospace,Consolas,monospace;padding:12px;height:56vh;overflow:auto;border-radius:6px}
+#out{white-space:pre-wrap;word-break:break-word}
+.row{display:flex;gap:8px}#cmd{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--amber);font:inherit}
+.row:focus-within{border-bottom:1px solid var(--amber)}.win{color:var(--ok)}.cmd{color:var(--amber)}
+</style></head><body><main>
+<h1>On Call</h1><div>The server is broken. You’re the one holding the pager.</div>
+<nav id="nav"></nav><div id="brief"></div>
+<div id="term"><div id="out" aria-live="polite"></div><label class="row"><span id="ps"></span><input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Command"></label></div>
+</main><script>
+const HOME='/home/player';
+const f=(c,m=644)=>({c,m});
+const L=[
+{t:'Find a missing config file',k:'Linux commands',
+b:'The web app can’t start: <b>/etc/webapp/app.conf</b> is gone. Someone moved it. Find it and put it back.',
+h:['Search the whole system: find / -name "app.conf*"','Move it back with: mv <where it is> /etc/webapp/app.conf'],
+l:'find searches by name, cat reads a file, mv moves or renames it.',
+fs:{'/etc/webapp/README':f('The app loads app.conf from this folder.'),'/home/player/notes.txt':f('Bob was "tidying up" last night...'),'/home/player/old_backup/app.conf.bak':f('port=80\nmode=production')},
+win:s=>s.fs['/etc/webapp/app.conf']},
+{t:'Fix a script that won’t run',k:'Permissions',
+b:'The nightly backup failed. Run <b>./backup.sh</b> from your home folder successfully.',
+h:['Look at the permissions: ls -l','Add execute permission: chmod +x backup.sh, then ./backup.sh'],
+l:'r = read, w = write, x = execute. A script needs x before you can run it directly.',
+fs:{'/home/player/backup.sh':f('#!/bin/bash\necho "Backup complete"')},
+win:s=>s.ran},
+{t:'Stop a process hogging the CPU',k:'Processes',
+b:'The server is crawling. Find the process eating the CPU and stop it. Leave the real services running.',
+h:['List processes: ps aux (or top)','If a normal kill is ignored, force it: kill -9 <PID>'],
+l:'ps and top show processes. kill asks a process to stop (TERM); kill -9 forces it.',
+fs:{},procs:[[1,'root',0.0,'/sbin/init'],[812,'www',1.2,'nginx'],[901,'db',3.5,'postgres'],[4242,'nobody',97.8,'./cryptominer --quiet'],[5001,'player',0.1,'bash']],
+win:s=>!s.procs.some(p=>p[0]==4242)},
+{t:'Find the cause of a crash',k:'Logs',
+b:'The payments app crashed at 03:14. Read the logs in <b>/var/log</b>, then type <b>answer &lt;the cause&gt;</b>.',
+h:['Try: grep -r ERROR /var/log','Read the lines just before the crash. What ran out?'],
+l:'tail shows the newest lines, grep filters them. The first error often explains the later ones.',
+fs:{'/var/log/app/app.log':f('03:00:01 INFO  service healthy\n03:05:12 WARN  slow request (1.2s)\n03:13:58 ERROR write failed: No space left on device\n03:13:59 ERROR could not save transaction\n03:14:00 FATAL app crashed (exit 1)'),'/var/log/auth.log':f('02:50:10 session opened for user player\n02:58:44 WARN failed password for guest')},
+win:s=>s.solved},
+{t:'Repair a site that won’t load',k:'IP, DNS, HTTP, ports',
+b:'<b>curl http://shop.local</b> fails. This machine hosts the site. There is more than one fault.',
+h:['Compare: ip a  and  getent hosts shop.local. Fix with sed -i \'s/OLD/NEW/\' /etc/hosts','Is nginx running? systemctl status nginx, then systemctl start nginx','Check ss -tlnp. HTTP uses port 80. Edit /etc/nginx/nginx.conf, then systemctl restart nginx'],
+l:'A name resolves to an IP, a service must be running, and it must listen on the port the client uses (HTTP = 80).',
+fs:{'/etc/hosts':f('127.0.0.1 localhost\n10.0.0.99 shop.local'),'/etc/nginx/nginx.conf':f('server {\n  listen 8080;\n  server_name shop.local;\n}')},
+win:s=>s.served}
+];
+const $=i=>document.getElementById(i);
+let n=0,S,done=[],hist=[],hi=0;
+try{done=JSON.parse(localStorage.getItem('oncall'))||[]}catch(e){}
+function print(t,c){const d=document.createElement('div');d.textContent=t;if(c)d.className=c;$('out').append(d);$('term').scrollTop=1e9}
+function load(i){n=i;const v=L[i];S={fs:JSON.parse(JSON.stringify(v.fs)),procs:(v.procs||[]).slice(),cwd:HOME,h:0,up:false,port:0,won:false};
+$('brief').innerHTML=`<b>Level ${i+1}: ${v.t}</b> (${v.k})<br>${v.b}`;$('out').textContent='';print('Type help for commands, hint if stuck.');nav();prompt_()}
+function nav(){$('nav').textContent='';L.forEach((v,i)=>{const b=document.createElement('button');b.textContent=`Level ${i+1}${done.includes(i)?' ✓':''}`;b.setAttribute('aria-current',i==n);b.onclick=()=>{load(i);$('cmd').focus()};$('nav').append(b)})}
+function prompt_(){$('ps').textContent=`player:${S.cwd.replace(HOME,'~')}$`}
+function path(p='.'){p=p.replace(/^~/,HOME);const a=[];for(const x of (p[0]=='/'?p:S.cwd+'/'+p).split('/')){if(x=='..')a.pop();else if(x&&x!='.')a.push(x)}return '/'+a.join('/')}
+const dirs=()=>{const d=new Set(['/',HOME,'/tmp','/etc/webapp']);for(const p of [...Object.keys(S.fs),HOME,'/etc/webapp']){const a=p.split('/');a.pop();while(a.length>1){d.add(a.join('/'));a.pop()}}return d};
+const read=p=>{const x=S.fs[path(p)];if(!x)throw `${p}: No such file (or it is a folder)`;return x};
+const perm=m=>String(m).split('').map(d=>(d&4?'r':'-')+(d&2?'w':'-')+(d&1?'x':'-')).join('');
+const ip=()=>(S.fs['/etc/hosts'].c.match(/^\s*([\d.]+)\s+.*shop\.local/m)||[])[1];
+const listen=()=>+(S.fs['/etc/nginx/nginx.conf'].c.match(/listen\s+(\d+)/)||[])[1]||0;
+const C={
+help:()=>'ls [-l]  cd  pwd  cat  head  tail  find  grep  mv  cp  chmod  ./script\nps aux  top  kill [-9] PID\ncurl  ping  getent hosts NAME  ip a  ss -tlnp  systemctl  sed -i\nanswer  hint  reset  clear   (you can pipe into grep)',
+hint:()=>{const h=L[n].h;return h[Math.min(S.h++,h.length-1)]},
+pwd:()=>S.cwd,
+cd:a=>{const p=path(a[0]||HOME);if(!dirs().has(p))throw 'cd: no such folder';S.cwd=p},
+ls:a=>{const long=a.some(x=>/^-.*l/.test(x)),p=path(a.find(x=>x[0]!='-'));let items;
+if(S.fs[p])items=[p.split('/').pop()];else{if(!dirs().has(p))throw 'ls: not found';const pre=p=='/'?'/':p+'/';items=[...new Set([...Object.keys(S.fs),...dirs()].filter(x=>x!=p&&x.startsWith(pre)).map(x=>x.slice(pre.length).split('/')[0]))].sort()}
+return items.map(i=>{const x=S.fs[S.fs[p]?p:path(p+'/'+i)];return long?(x?'-'+perm(x.m):'drwxr-xr-x')+'  player  '+i:i}).join(long?'\n':'  ')},
+cat:a=>a.map(p=>read(p).c).join('\n'),
+head:a=>read(a.at(-1)).c.split('\n').slice(0,+(a.join(' ').match(/-n? ?(\d+)/)||[0,10])[1]).join('\n'),
+tail:a=>read(a.at(-1)).c.split('\n').slice(-(+(a.join(' ').match(/-n? ?(\d+)/)||[0,10])[1])).join('\n'),
+find:a=>{const i=a.indexOf('-name'),base=path(i==0?'.':a[0]),re=i<0?/./:RegExp('^'+(a[i+1]||'').replace(/[.+^${}()|[\]\\]/g,'\\$&').replace(/\*/g,'.*').replace(/\?/g,'.')+'$');
+return Object.keys(S.fs).filter(p=>(base=='/'||p.startsWith(base+'/'))&&re.test(p.split('/').pop())).join('\n')},
+grep:a=>{const fl=a.filter(x=>x[0]=='-').join(''),[pat,...ps]=a.filter(x=>x[0]!='-');if(!pat||!ps.length)throw 'usage: grep [-ri] PATTERN FILE';
+return ps.flatMap(t=>{const p=path(t),all=fl.includes('r')&&!S.fs[p];const files=all?Object.keys(S.fs).filter(k=>p=='/'||k.startsWith(p+'/')):[p];
+return files.flatMap(k=>read(k).c.split('\n').filter(l=>fl.includes('i')?l.toLowerCase().includes(pat.toLowerCase()):l.includes(pat)).map(l=>all?k+': '+l:l))}).join('\n')},
+cp:(a,move)=>{if(a.length!=2)throw 'need a source and a destination';const s=path(a[0]),x=read(a[0]);let d=path(a[1]);if(dirs().has(d))d+='/'+s.split('/').pop();
+else if(!dirs().has(d.slice(0,d.lastIndexOf('/'))||'/'))throw 'destination folder does not exist';if(s==d)return;S.fs[d]={...x};if(move)delete S.fs[s]},
+mv:a=>C.cp(a,true),
+chmod:a=>{const [m,p]=a,x=read(p||'');if(/^[0-7]{3}$/.test(m)){x.m=+m;return}const r=m.match(/^([ugoa]*)([+\-=])([rwx]+)$/);if(!r)throw 'chmod: invalid mode';
+const who=r[1]||'a',bits=[...r[3]].reduce((s,c)=>s|{r:4,w:2,x:1}[c],0);x.m=+String(x.m).padStart(3,'0').split('').map((d,i)=>who.includes('a')||who.includes('ugo'[i])?(r[2]=='+'?d|bits:r[2]=='-'?d&~bits:bits):d).join('')},
+run:p=>{const x=read(p);if(!(Math.floor(x.m/100)&1))throw `bash: ${p}: Permission denied`;if(!(Math.floor(x.m/100)&4))throw 'bash: cannot read script';if(path(p)==HOME+'/backup.sh')S.ran=true;return 'Backup complete'},
+ps:()=>'PID    USER     %CPU  COMMAND\n'+S.procs.map(p=>String(p[0]).padEnd(7)+p[1].padEnd(9)+p[2].toFixed(1).padEnd(6)+p[3]).join('\n'),
+top:()=>{S.procs.sort((a,b)=>b[2]-a[2]);return C.ps()},
+kill:a=>{const pid=+a.at(-1),p=S.procs.find(p=>p[0]==pid);if(!p)throw 'kill: no such process';const force=a.some(x=>/^-(9|KILL|SIGKILL)$/.test(x));
+if(pid==4242){if(!force)return 'Sent TERM... the process ignored it and is still running.';S.procs=S.procs.filter(q=>q!=p);return 'Killed.'}
+return `${p[3]} is a healthy system process. Not that one.`},
+answer:a=>{if(n!=3)throw 'answer is only for level 4';if(/disk|space|storage/i.test(a.join(' ')))S.solved=true;else return 'Not the root cause. Keep reading.'},
+ip:()=>'1: lo    inet 127.0.0.1/8\n2: eth0  inet 10.0.0.5/24',
+getent:a=>{const l=S.fs['/etc/hosts']?.c.split('\n').find(l=>l.split(/\s+/).includes(a[1]));return l||''},
+ping:a=>{const h=a.at(-1),i=h=='shop.local'?ip():h;return ['10.0.0.5','127.0.0.1','localhost'].includes(i)?`PING ${h} (${i}): reply received`:`PING ${h} (${i||'?'}): no reply`},
+ss:()=>'State   Local Address:Port  Process'+(S.up?`\nLISTEN  0.0.0.0:${S.port}        nginx`:''),
+systemctl:a=>{const [v,s]=a;if(n!=4||!/^nginx(\.service)?$/.test(s))throw 'systemctl: unit not found here';
+if(v=='status')return 'nginx: '+(S.up?'active (running)':'inactive (dead)');if(v=='stop'){S.up=false;return}
+if(v=='start'&&S.up)return;if(v=='start'||v=='restart'){S.up=true;S.port=listen();return}throw 'use status, start, stop or restart'},
+curl:a=>{const u=(a.at(-1)||'').replace(/^https?:\/\//,'').split('/')[0],[h,port='80']=u.split(':');if(n!=4)throw 'curl: nothing to reach in this level';
+const i=h=='shop.local'?ip():h;if(!i)throw 'curl: could not resolve host';if(!['10.0.0.5','127.0.0.1','localhost'].includes(i))throw `curl: connection to ${i} timed out`;
+if(!S.up||+port!=S.port)throw `curl: (7) connection refused on port ${port}`;if(h=='shop.local'&&+port==80)S.served=true;return 'HTTP/1.1 200 OK\n\n<h1>Welcome to the shop</h1>'},
+sed:a=>{const [o,e,p]=a,x=read(p||''),d=e?.[1],q=(e||'').split(d);if(o!='-i'||e[0]!='s'||q.length<3)throw "usage: sed -i 's/old/new/' FILE";x.c=x.c.split(q[1].replace(/\\/g,'')).join(q[2])}
+};
+function exec(line){const [main,...pipes]=line.split('|');
+let a=(main.match(/"[^"]*"|'[^']*'|\S+/g)||[]).map(x=>x.replace(/^(["'])(.*)\1$/,'$2'));
+if(a[0]=='sudo')a.shift();let c=a.shift();if(!c)return;
+if(c=='clear'){$('out').textContent='';return}if(c=='reset'){load(n);return}
+if(c.startsWith('./')||c.endsWith('.sh')&&c.includes('/')){a=[c];c='run'}
+else if(c=='bash'){read(a[0]||'');return 'Backup complete\n(It works through bash, but the mission needs ./backup.sh)'}
+else if(c=='run'||!Object.hasOwn(C,c))throw `${c}: command not found`;
+let r=C[c](a);
+for(const p of pipes){const w=p.trim().split(/\s+/);if(w[0]!='grep')throw 'only | grep is supported';const t=w.at(-1).replace(/["']/g,'');r=(r||'').split('\n').filter(l=>l.toLowerCase().includes(t.toLowerCase())).join('\n')}
+return r}
+$('cmd').onkeydown=e=>{const i=e.target;
+if(e.key=='ArrowUp'||e.key=='ArrowDown'){e.preventDefault();hi=Math.max(0,Math.min(hist.length,hi+(e.key=='ArrowUp'?-1:1)));i.value=hist[hi]||'';return}
+if(e.key!='Enter')return;const v=i.value.trim();i.value='';if(!v)return;hist.push(v);hi=hist.length;print($('ps').textContent+' '+v,'cmd');
+try{const r=exec(v);if(r)print(r)}catch(err){print(typeof err=='string'?err:'Could not run that. Check the command.')}
+prompt_();
+if(!S.won&&L[n].win(S)){S.won=true;if(!done.includes(n))done.push(n);try{localStorage.setItem('oncall',JSON.stringify(done))}catch(e){}
+print(`Level ${n+1} complete. ${L[n].l}`,'win');print(done.length==5?'All five missions cleared. You can go back to sleep.':'Pick the next level above.','win');nav()}};
+load(0);
+</script></body></html>
